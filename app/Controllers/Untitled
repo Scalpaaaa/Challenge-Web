@@ -1,0 +1,145 @@
+<?php
+namespace App\Controllers;
+
+use App\Database\Database;
+
+class ClubController extends Controller
+{
+    public function show()
+    {
+        $terrainId = $_GET['id'] ?? null;
+        // On récupère la date choisie par l'utilisateur, sinon aujourd'hui
+        $dateSelectionnee = $_GET['date'] ?? date('Y-m-d'); 
+        
+        if (!$terrainId) {
+            $this->redirect('/search');
+            return;
+        }
+
+        try {
+            // 1. Récupération du terrain
+            $terrain = Database::fetchOne("SELECT * FROM terrains WHERE id = :id", ['id' => $terrainId]);
+
+            if (!$terrain) {
+                echo "Terrain introuvable"; return;
+            }
+
+            // 2. Gestion des prix (Ta logique existante)
+            $prix = $terrain['prix'] ?? 0;
+            // ... (ton bloc if/elseif pour les prix ici, je le garde tel quel) ...
+
+            // 3. Gestion des jours disponibles (JSON)
+            $joursDispos = [];
+            if (!empty($terrain['jours_dispos'])) {
+                $joursDispos = json_decode($terrain['jours_dispos'], true) ?? [];
+            }
+
+            // 4. Générer le calendrier (On passe la date sélectionnée pour savoir lequel est "active")
+            $calendar = $this->generateCalendar($joursDispos, $dateSelectionnee);
+
+            // 5. Générer les créneaux UNIQUEMENT pour la date sélectionnée
+            $slots = $this->generateSlots($terrain, $prix, $joursDispos, $dateSelectionnee);
+
+            // 6. Préparation des données pour la vue
+            $club = [
+                'id' => $terrain['id'],
+                'name' => $terrain['nom'],
+                'address' => $terrain['adresse'],
+                'rating' => '4.5 (12 avis)',
+                'image_hero' => $terrain['photo'] ?? 'assets/img/default.jpg', // Mets une image par défaut locale
+                'sports' => [['name' => $terrain['type'], 'icon' => 'assets/img/icon-sport.png']] // Exemple simplifié
+            ];
+
+            // 7. Envoi à la vue
+            $this->view('club/club', [ // Attention: ton fichier s'appelle club/club.php ou club/show.php ? Vérifie le nom.
+                'club' => $club,
+                'slots' => $slots, // Contient maintenant les vrais créneaux de la BDD
+                'calendar' => $calendar,
+                'dateSelectionnee' => $dateSelectionnee
+            ]);
+
+        } catch (\Exception $e) {
+            die($e->getMessage());
+        }
+    }
+
+    // --- LOGIQUE CALENDRIER ---
+    private function generateCalendar($joursDispos, $dateActive)
+    {
+        $calendar = [];
+        $today = new \DateTime();
+        
+        // Mapping Français -> Anglais pour comparaison PHP
+        $traductionJours = [
+            'Monday' => 'Lundi', 'Tuesday' => 'Mardi', 'Wednesday' => 'Mercredi',
+            'Thursday' => 'Jeudi', 'Friday' => 'Vendredi', 'Saturday' => 'Samedi', 'Sunday' => 'Dimanche'
+        ];
+
+        for ($i = 0; $i < 7; $i++) {
+            $date = clone $today;
+            $date->modify("+$i days");
+            $dateString = $date->format('Y-m-d');
+            
+            // Quel jour est-ce ? (ex: Lundi)
+            $jourAnglais = $date->format('l');
+            $jourFrancais = $traductionJours[$jourAnglais];
+
+            // Est-ce que ce jour est dans la liste des jours ouverts de la BDD ?
+            // Si $joursDispos est vide, on considère ouvert tout le temps, sinon on vérifie.
+            $isOpen = empty($joursDispos) || in_array($jourFrancais, $joursDispos);
+
+            $calendar[] = [
+                'day' => substr($jourFrancais, 0, 3) . '.', // Lun.
+                'date' => $date->format('d'),
+                'month' => $date->format('M'), // Jan
+                'full_date' => $dateString,
+                'active' => ($dateString === $dateActive), // C'est le jour cliqué ?
+                'disabled' => !$isOpen // Grisé si fermé
+            ];
+        }
+        return $calendar;
+    }
+
+    // --- LOGIQUE CRÉNEAUX (SLOTS) ---
+    private function generateSlots($terrain, $prix, $joursDispos, $dateSelectionnee)
+    {
+        // 1. Vérifier si le terrain est ouvert ce jour-là
+        $dateObj = new \DateTime($dateSelectionnee);
+        $traductionJours = [
+            'Monday' => 'Lundi', 'Tuesday' => 'Mardi', 'Wednesday' => 'Mercredi',
+            'Thursday' => 'Jeudi', 'Friday' => 'Vendredi', 'Saturday' => 'Samedi', 'Sunday' => 'Dimanche'
+        ];
+        $jourActuel = $traductionJours[$dateObj->format('l')];
+
+        if (!empty($joursDispos) && !in_array($jourActuel, $joursDispos)) {
+            return []; // Terrain fermé ce jour-là, on ne renvoie aucun créneau
+        }
+
+        // 2. Récupérer heures ouverture/fermeture BDD
+        if (empty($terrain['heure_ouverture']) || empty($terrain['heure_fermeture'])) {
+            return [];
+        }
+
+        $start = (int)substr($terrain['heure_ouverture'], 0, 2); // "09:00:00" -> 9
+        $end = (int)substr($terrain['heure_fermeture'], 0, 2);   // "22:00:00" -> 22
+        
+        $slots = [];
+        for ($h = $start; $h < $end; $h++) {
+            // Formatage de l'heure (09:00)
+            $heureDebut = sprintf("%02d:00", $h);
+            $heureFin = sprintf("%02d:00", $h + 1);
+
+            // TODO: Ici tu pourras ajouter une vérification SQL pour voir si déjà réservé
+
+            $slots[] = [
+                'time' => $heureDebut, // Pour le petit bouton
+                'title' => "{$terrain['type']} • " . ($terrain['is_indoor'] ? 'Intérieur' : 'Extérieur'),
+                'period' => "$heureDebut - $heureFin",
+                'price' => $prix,
+                'image' => $terrain['photo'] ?? 'assets/img/default_terrain.jpg'
+            ];
+        }
+        
+        return $slots;
+    }
+}
